@@ -11,7 +11,7 @@ import { Heart, Package, Star } from "lucide-react";
 
 const PAGE_SIZE = 16;
 
-interface ProductsParam {
+export interface ProductsParam {
   id: string;
   imageUrl: string;
   name: string;
@@ -24,11 +24,12 @@ interface ProductsParam {
   slug: string;
 }
 
-function ProdPageContent() {
+function ProdPageContent({ initialProducts = [] }: { initialProducts?: ProductsParam[] }) {
+  const hasInitial = initialProducts.length > 0;
   const [slidetoleft, setSlidetoleft] = useState(true);
   const [isMobile, setisMobile] = useState(false);
-  const [products, setProducts] = useState<ProductsParam[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [products, setProducts] = useState<ProductsParam[]>(initialProducts);
+  const [loading, setLoading] = useState(!hasInitial);
   const [error, setError] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -41,7 +42,11 @@ function ProdPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   
-  const [categories, setCategories] = useState<string[]>([]);
+  const [categories, setCategories] = useState<string[]>(() =>
+    hasInitial
+      ? Array.from(new Set<string>(initialProducts.map((p) => p.category || "Uncategorized")))
+      : []
+  );
 
   // Sync with URL params
   useEffect(() => {
@@ -53,7 +58,7 @@ function ProdPageContent() {
 
   useEffect(() => {
     async function fetchproduct() {
-      setLoading(true);
+      if (!hasInitial) setLoading(true);
       setError(null);
       try {
         const res = await fetch("/api/products", {
@@ -71,24 +76,26 @@ function ProdPageContent() {
           throw new Error("Invalid data format received");
         }
 
-        setProducts(data);
-        
-        const uniqueCategories = Array.from(
-          new Set<string>(data.map((p: ProductsParam) => p.category || "Uncategorized"))
-        );
-
-        setCategories(uniqueCategories);
+        if (data.length > 0 || !hasInitial) {
+          setProducts(data);
+          const uniqueCategories = Array.from(
+            new Set<string>(data.map((p: ProductsParam) => p.category || "Uncategorized"))
+          );
+          setCategories(uniqueCategories);
+        }
         setLoading(false);
       } catch (err: unknown) {
         console.log("Failed to fetch products:", err);
-        const message = err instanceof Error ? err.message : String(err);
-        setError(message || "Failed to load products");
+        if (!hasInitial) {
+          const message = err instanceof Error ? err.message : String(err);
+          setError(message || "Failed to load products");
+        }
         setLoading(false);
       }
     }
     
     fetchproduct();
-  }, []);
+  }, [hasInitial]);
 
   useEffect(() => {
     const checkisMobile = () => {
@@ -424,10 +431,10 @@ function ProdPageContent() {
   );
 }
 
-function ProdPage() {
+function ProdPage({ initialProducts = [] }: { initialProducts?: ProductsParam[] }) {
   return (
     <Suspense fallback={<div className="text-center py-20">Loading products...</div>}>
-      <ProdPageContent />
+      <ProdPageContent initialProducts={initialProducts} />
     </Suspense>
   );
 }

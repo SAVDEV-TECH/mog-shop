@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { OrderError, completePaystackCheckout, placeCashOnDeliveryOrder, type PlacedOrder } from '@/lib/orders';
 import { scheduleOrderNotifications } from '@/lib/orderNotifications';
+import { checkRateLimit } from '@/lib/rateLimit';
 
 export const runtime = 'nodejs';
 
@@ -14,6 +15,9 @@ export const runtime = 'nodejs';
  *      existing order is returned instead of creating a duplicate.
  */
 export async function POST(req: NextRequest) {
+  const limited = checkRateLimit(req, 'create-order', 20, 60_000);
+  if (limited) return limited;
+
   try {
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object') {

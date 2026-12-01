@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { adminAuth } from '@/lib/firebaseAdmin';
 import { isAdmin } from '@/lib/adminAuth';
 import { getOrderForViewer } from '@/lib/orders';
+import { checkRateLimit } from '@/lib/rateLimit';
 
 export const runtime = 'nodejs';
 
@@ -13,6 +14,9 @@ export const runtime = 'nodejs';
  * publicly readable in Firestore, so this is how receipts are loaded.
  */
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const limited = checkRateLimit(req, 'order-lookup', 60, 60_000);
+  if (limited) return limited;
+
   try {
     const { id } = await params;
     const token = req.nextUrl.searchParams.get('token');
@@ -25,7 +29,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       try {
         const decoded = await adminAuth.verifyIdToken(idToken);
         uid = decoded.uid;
-        admin = isAdmin(decoded.email);
+        admin = decoded['admin'] === true || isAdmin(decoded.email);
       } catch {
         // Invalid token: continue as anonymous viewer
       }

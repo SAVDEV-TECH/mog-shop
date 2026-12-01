@@ -168,6 +168,9 @@ interface CouponRule {
   value: number;
   minSubtotal?: number;
   maxDiscount?: number;
+  maxUses?: number;
+  usedCount?: number;
+  expiresAt?: Date | null;
   active?: boolean;
   description?: string;
 }
@@ -189,6 +192,20 @@ const DEFAULT_COUPONS: Record<string, CouponRule> = {
     description: '₦500 off orders of ₦10,000 or more',
   },
 };
+
+function parseOptionalDate(raw: unknown): Date | null {
+  if (!raw) return null;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw === 'object' && raw !== null && 'toDate' in raw && typeof (raw as { toDate: unknown }).toDate === 'function') {
+    const d = (raw as { toDate: () => Date }).toDate();
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
 
 export async function evaluateCoupon(
   rawCode: unknown,
@@ -212,6 +229,9 @@ export async function evaluateCoupon(
         value: Number(d['value']) || 0,
         minSubtotal: d['minSubtotal'] ? Number(d['minSubtotal']) : undefined,
         maxDiscount: d['maxDiscount'] ? Number(d['maxDiscount']) : undefined,
+        maxUses: d['maxUses'] ? Number(d['maxUses']) : undefined,
+        usedCount: d['usedCount'] ? Number(d['usedCount']) : 0,
+        expiresAt: parseOptionalDate(d['expiresAt']),
         active: d['active'] !== false,
         description: typeof d['description'] === 'string' ? d['description'] : undefined,
       };
@@ -224,6 +244,12 @@ export async function evaluateCoupon(
   }
   if (!rule || rule.active === false || !(rule.value > 0)) {
     throw new OrderError(`Promo code "${code}" is invalid or expired`);
+  }
+  if (rule.expiresAt && rule.expiresAt.getTime() < Date.now()) {
+    throw new OrderError(`Promo code "${code}" has expired`);
+  }
+  if (rule.maxUses && rule.maxUses > 0 && (rule.usedCount || 0) >= rule.maxUses) {
+    throw new OrderError(`Promo code "${code}" has reached its usage limit`);
   }
   if (rule.minSubtotal && subtotal < rule.minSubtotal) {
     throw new OrderError(`Promo code "${code}" requires a minimum subtotal of ₦${rule.minSubtotal.toLocaleString()}`);
@@ -516,6 +542,9 @@ async function finalizeOrder(args: {
     const productSnaps = await Promise.all(
       quote.items.map((item) => tx.get(adminDb.collection('products').doc(item.id)))
     );
+    const couponSnap = quote.couponCode
+      ? await tx.get(adminDb.collection('coupons').doc(quote.couponCode))
+      : null;
 
     // ── Writes ──
     let stockShortfall = false;
@@ -531,6 +560,16 @@ async function finalizeOrder(args: {
       }
       tx.update(snap.ref, { stock: Math.max(0, stock - item.quantity) });
     });
+
+    if (couponSnap && couponSnap.exists) {
+      const cData = couponSnap.data()!;
+      const usedCount = Number(cData['usedCount']) || 0;
+      const maxUses = Number(cData['maxUses']) || 0;
+      if (!isPaid && maxUses > 0 && usedCount >= maxUses) {
+        throw new OrderError(`Promo code "${quote.couponCode}" has reached its usage limit`, 409);
+      }
+      tx.update(couponSnap.ref, { usedCount: usedCount + 1 });
+    }
 
     tx.set(orderRef, {
       userId: owner.userId,
@@ -693,4 +732,88 @@ export async function cancelPendingOrder(
   });
 
   return { id: orderId, status: 'cancelled' };
+}
+
+export const VALID_ORDER_STATUSES = [
+  'pending',
+  'paid',
+  'processing',
+  'shipped',
+  'delivered',
+  'cancelled',
+] as const;
+
+export type OrderStatus = (typeof VALID_ORDER_STATUSES)[number];
+
+/**
+ * Admin-only order status transition. If transitioning a non-cancelled order to
+ * 'cancelled', atomically restores product stock. Returns customer metadata for
+ * optional status-update notifications.
+ */
+export async function updateOrderStatusByAdmin(
+  orderId: string,
+  newStatus: string
+): Promise<{
+  id: string;
+  previousStatus: string;
+  status: OrderStatus;
+  customerEmail: string;
+  customerName: string;
+  total: number;
+}> {
+  if (!orderId || orderId.includes('/')) {
+    throw new OrderError('Order not found', 404);
+  }
+  if (!VALID_ORDER_STATUSES.includes(newStatus as OrderStatus)) {
+    throw new OrderError(`Invalid order status "${newStatus}"`, 400);
+  }
+  const targetStatus = newStatus as OrderStatus;
+  const orderRef = adminDb.collection('orders').doc(orderId);
+
+  return adminDb.runTransaction(async (tx) => {
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists) {
+      throw new OrderError('Order not found', 404);
+    }
+    const d = orderSnap.data()!;
+    const previousStatus = String(d['status'] || 'pending');
+
+    const shouldRestoreStock = targetStatus === 'cancelled' && previousStatus !== 'cancelled';
+    const items: { id?: string; quantity?: number }[] = Array.isArray(d['items']) ? d['items'] : [];
+    const productSnaps = shouldRestoreStock
+      ? await Promise.all(
+          items.map((item) => (item.id ? tx.get(adminDb.collection('products').doc(item.id)) : Promise.resolve(null)))
+        )
+      : [];
+
+    if (shouldRestoreStock) {
+      items.forEach((item, idx) => {
+        const snap = productSnaps[idx];
+        if (!snap || !snap.exists) return;
+        const stock = snap.data()!['stock'];
+        const qty = typeof item.quantity === 'number' && item.quantity > 0 ? item.quantity : 0;
+        if (typeof stock === 'number' && qty > 0) {
+          tx.update(snap.ref, { stock: stock + qty });
+        }
+      });
+    }
+
+    if (previousStatus !== targetStatus) {
+      tx.update(orderRef, {
+        status: targetStatus,
+        updatedAt: FieldValue.serverTimestamp(),
+        ...(targetStatus === 'cancelled' ? { cancelledAt: FieldValue.serverTimestamp() } : {}),
+      });
+    }
+
+    const customerInfo = (d['customerInfo'] || {}) as Record<string, unknown>;
+    return {
+      id: orderId,
+      previousStatus,
+      status: targetStatus,
+      customerEmail: String(customerInfo['email'] || d['userEmail'] || ''),
+      customerName: String(customerInfo['fullName'] || 'Valued Customer'),
+      total: Number(d['total']) || 0,
+    };
+  });
 }

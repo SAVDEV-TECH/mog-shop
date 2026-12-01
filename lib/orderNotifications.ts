@@ -326,3 +326,102 @@ export async function sendOrderNotifications(orderDetails: OrderNotificationDeta
     console.error('Order notification error:', error);
   }
 }
+
+export interface OrderStatusUpdatePayload {
+  orderId: string;
+  customerEmail: string;
+  customerName: string;
+  status: string;
+  total: number;
+}
+
+const STATUS_COPY: Record<string, { subject: string; headline: string; message: string; color: string }> = {
+  processing: {
+    subject: 'Your MogShop order is being prepared',
+    headline: 'We are preparing your order!',
+    message: 'Our team is packing your items and getting them ready for dispatch.',
+    color: '#2563eb',
+  },
+  shipped: {
+    subject: 'Your MogShop order is on the way!',
+    headline: 'Your order has been shipped!',
+    message: 'Your package is out for delivery. Our rider will contact you shortly upon arrival.',
+    color: '#7c3aed',
+  },
+  delivered: {
+    subject: 'Your MogShop order has been delivered',
+    headline: 'Order Delivered!',
+    message: 'Thank you for shopping with MogShop. We hope you love your items — feel free to leave a review on the store!',
+    color: '#10b981',
+  },
+  cancelled: {
+    subject: 'Your MogShop order was cancelled',
+    headline: 'Order Cancelled',
+    message: 'Your order has been cancelled. If you already paid or have any questions, please reach out to MogShop support.',
+    color: '#ef4444',
+  },
+  paid: {
+    subject: 'Payment confirmed for your MogShop order',
+    headline: 'Payment Confirmed!',
+    message: 'We have confirmed your payment and will start preparing your order shortly.',
+    color: '#10b981',
+  },
+};
+
+export function scheduleOrderStatusEmail(payload: OrderStatusUpdatePayload): void {
+  try {
+    after(() => sendOrderStatusEmail(payload));
+  } catch {
+    void sendOrderStatusEmail(payload);
+  }
+}
+
+export async function sendOrderStatusEmail(payload: OrderStatusUpdatePayload): Promise<void> {
+  try {
+    if (!payload.customerEmail) return;
+    if (!process.env['GMAIL_USER'] || !process.env['GMAIL_APP_PASSWORD']) {
+      console.warn('Email credentials not configured. Skipping status update email.');
+      return;
+    }
+
+    const copy = STATUS_COPY[payload.status];
+    if (!copy) return;
+
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env['GMAIL_USER'],
+        pass: process.env['GMAIL_APP_PASSWORD'],
+      },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 10000,
+    });
+
+    await transporter.sendMail({
+      from: `"MogShop" <${process.env['GMAIL_USER']}>`,
+      to: payload.customerEmail,
+      subject: `${copy.subject} (#${payload.orderId.slice(0, 8)})`,
+      html: `
+        <div style="max-width: 600px; margin: 0 auto; padding: 20px; font-family: Arial, sans-serif; background-color: #f9f9f9;">
+          <div style="background: white; padding: 30px; border-radius: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.08);">
+            <p style="margin: 0 0 8px; font-size: 12px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; color: ${copy.color};">
+              Order Update • ${escapeHtml(payload.status)}
+            </p>
+            <h1 style="color: #111; margin: 0 0 12px; font-size: 22px;">${copy.headline}</h1>
+            <p style="color: #555; line-height: 1.6;">Hi ${escapeHtml(payload.customerName)},</p>
+            <p style="color: #555; line-height: 1.6;">${copy.message}</p>
+            <div style="background: #f5f5f5; padding: 16px; border-radius: 8px; margin: 20px 0;">
+              <p style="margin: 4px 0;"><strong>Order ID:</strong> #${escapeHtml(payload.orderId)}</p>
+              <p style="margin: 4px 0;"><strong>Status:</strong> <span style="color: ${copy.color}; font-weight: bold; text-transform: capitalize;">${escapeHtml(payload.status)}</span></p>
+              <p style="margin: 4px 0;"><strong>Order Total:</strong> ₦${Number(payload.total).toLocaleString()}</p>
+            </div>
+            <p style="color: #999; font-size: 12px; margin-top: 24px;">Thank you for shopping with MogShop.</p>
+          </div>
+        </div>
+      `,
+    });
+  } catch (error) {
+    console.error('Failed to send order status email:', error);
+  }
+}

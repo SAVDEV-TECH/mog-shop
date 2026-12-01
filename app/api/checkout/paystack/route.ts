@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { OrderError, createPaystackCheckout } from '@/lib/orders';
+import { checkRateLimit } from '@/lib/rateLimit';
 
 export const runtime = 'nodejs';
 
@@ -9,6 +10,9 @@ export const runtime = 'nodejs';
  * browser must pass to Paystack.
  */
 export async function POST(req: NextRequest) {
+  const limited = checkRateLimit(req, 'checkout-paystack', 20, 60_000);
+  if (limited) return limited;
+
   try {
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object') {

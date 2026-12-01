@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npm run typecheck
+
+      - name: Run API & security tests
+        run: npm test
+
+      - name: Production Next.js build
+        env:
+          NEXT_PUBLIC_FIREBASE_API_KEY: AIzaSyDUMMY_placeholder_key_000000000000
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: demo.firebaseapp.com
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-mog
+          NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: demo.appspot.com
+          NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '123456'
+          NEXT_PUBLIC_FIREBASE_APP_ID: 1:123:web:abc
+          NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID: G-123
+          GCLOUD_PROJECT: demo-mog
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: npm run build

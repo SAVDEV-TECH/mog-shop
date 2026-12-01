@@ -78,5 +78,41 @@ export default async function Page({ params }: PageProps) {
 
   if (!product) notFound(); // ✅ outside try/catch
 
-  return <ProductDetailpage product={product as any} />;
+  const baseUrl = process.env['NEXT_PUBLIC_APP_URL'] || 'https://mogshops.com';
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'Product',
+    name: product.name,
+    image: product.imageUrl ? [product.imageUrl] : undefined,
+    description: product.description || `${product.name} available on Mogshops`,
+    sku: product.id,
+    category: product.category,
+    offers: {
+      '@type': 'Offer',
+      url: `${baseUrl}/p/${product.slug}`,
+      priceCurrency: 'NGN',
+      price: Number(product.price),
+      availability:
+        typeof product.stock === 'number' && product.stock <= 0
+          ? 'https://schema.org/OutOfStock'
+          : 'https://schema.org/InStock',
+    },
+  };
+  if (typeof product.reviewCount === 'number' && product.reviewCount > 0 && typeof product.rating === 'number') {
+    jsonLd['aggregateRating'] = {
+      '@type': 'AggregateRating',
+      ratingValue: product.rating,
+      reviewCount: product.reviewCount,
+    };
+  }
+
+  return (
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c') }}
+      />
+      <ProductDetailpage product={product as any} />
+    </>
+  );
 }

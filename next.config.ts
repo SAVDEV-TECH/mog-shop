@@ -14,19 +14,16 @@ const nextConfig = {
 
   // Images configuration for external domains
   images: {
+    formats: ["image/avif", "image/webp"],
     remotePatterns: [
       {
         protocol: "https",
-        hostname: "cdn.dummyjson.com",
-      },
-      {
-        protocol: "https",
-        hostname: "firebasestorage.googleapis.com",
+        hostname: "res.cloudinary.com",
         pathname: "/**",
       },
       {
         protocol: "https",
-        hostname: "res.cloudinary.com",
+        hostname: "firebasestorage.googleapis.com",
         pathname: "/**",
       },
       {
@@ -39,9 +36,12 @@ const nextConfig = {
         hostname: "*.googleusercontent.com",
         pathname: "/**",
       },
+      {
+        protocol: "https",
+        hostname: "**",
+      },
     ],
-    minimumCacheTTL: 60,
-    unoptimized: true,
+    minimumCacheTTL: 300,
   },
 
   // TypeScript configuration

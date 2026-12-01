@@ -47,8 +47,14 @@ import {
   Wallet,
   History,
   ArrowRightLeft,
-  Calendar
+  Calendar,
+  Tag,
+  AlertTriangle
 } from "lucide-react";
+const CouponsTab = dynamic(() => import("@/components/dashboard/CouponsTab"), {
+  ssr: false,
+  loading: () => <div className="h-40 flex items-center justify-center"><div className="w-8 h-8 border-2 border-gray-200 border-t-blue-600 rounded-full animate-spin" /></div>
+});
 const ProductAIAgent = dynamic(() => import("@/components/ProductAIAgent"), {
   ssr: false,
   loading: () => <div className="h-40 flex items-center justify-center"><div className="w-8 h-8 border-2 border-gray-200 border-t-blue-600 rounded-full animate-spin" /></div>
@@ -80,10 +86,13 @@ interface Order {
     image?: string;
   }>;
   subtotal: number;
+  discount?: number;
+  couponCode?: string | null;
   deliveryFee: number;
   total: number;
   paymentMethod: string;
   paymentReference?: string;
+  stockShortfall?: boolean;
   status: string;
   createdAt: unknown;
   date?: string;
@@ -407,12 +416,24 @@ export default function DashboardPage() {
 
   const updateOrderStatus = async (orderId: string, newStatus: string) => {
     try {
-      await updateDoc(doc(db, "orders", orderId), { status: newStatus });
-      toast.success(`Order status updated to ${newStatus}`);
+      const idToken = await user?.getIdToken();
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        body: JSON.stringify({ status: newStatus }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to update order status");
+      }
+      toast.success(`Order updated to ${newStatus}${newStatus === "cancelled" ? " (stock restored)" : " — customer notified"}`);
       setShowOrderModal(false);
     } catch (error) {
       console.error("Error updating order:", error);
-      toast.error("Failed to update order status");
+      toast.error(error instanceof Error ? error.message : "Failed to update order status");
     }
   };
 
@@ -716,6 +737,7 @@ export default function DashboardPage() {
             { id: "overview", icon: LayoutDashboard, label: "Overview" },
             { id: "orders", icon: ShoppingCart, label: "Orders" },
             { id: "products", icon: Package, label: "Products" },
+            { id: "coupons", icon: Tag, label: "Coupons" },
             { id: "settings", icon: Settings, label: "Settings" }
           ].map(item => (
             <button
@@ -775,6 +797,56 @@ export default function DashboardPage() {
         {/* Overview Tab */}
         {activeTab === "overview" && (
           <div>
+            {/* Stock Shortfall & Low-Stock Operational Alerts */}
+            {(() => {
+              const shortfallOrders = orders.filter((o) => o.stockShortfall && o.status !== "cancelled" && o.status !== "delivered");
+              const lowStockProducts = products.filter((p) => typeof p.stock === "number" && p.stock <= 5);
+              if (shortfallOrders.length === 0 && lowStockProducts.length === 0) return null;
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                  {shortfallOrders.length > 0 && (
+                    <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl p-4 flex items-start gap-3">
+                      <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
+                      <div className="flex-1">
+                        <p className="font-bold text-red-800 dark:text-red-300 text-sm">
+                          {shortfallOrders.length} Paid Order{shortfallOrders.length > 1 ? "s" : ""} Flagged with Stock Shortfall
+                        </p>
+                        <p className="text-xs text-red-700 dark:text-red-400 mt-0.5">
+                          Review in Orders tab to restock or contact customer before dispatch.
+                        </p>
+                        <button
+                          onClick={() => setActiveTab("orders")}
+                          className="mt-2 text-xs font-bold text-red-700 dark:text-red-300 underline"
+                        >
+                          Inspect Orders →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {lowStockProducts.length > 0 && (
+                    <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex items-start gap-3">
+                      <AlertTriangle className="text-amber-600 shrink-0 mt-0.5" size={20} />
+                      <div className="flex-1">
+                        <p className="font-bold text-amber-900 dark:text-amber-300 text-sm">
+                          {lowStockProducts.length} Product{lowStockProducts.length > 1 ? "s" : ""} Low or Out of Stock (≤ 5)
+                        </p>
+                        <p className="text-xs text-amber-800 dark:text-amber-400 mt-0.5 truncate">
+                          {lowStockProducts.slice(0, 3).map((p) => `${p.name} (${p.stock})`).join(", ")}
+                          {lowStockProducts.length > 3 ? ` +${lowStockProducts.length - 3} more` : ""}
+                        </p>
+                        <button
+                          onClick={() => setActiveTab("products")}
+                          className="mt-2 text-xs font-bold text-amber-800 dark:text-amber-300 underline"
+                        >
+                          Manage Inventory →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
               <StatCard icon={DollarSign} title="Total Revenue" value={`₦${totalRevenue.toLocaleString()}`} subtitle={`${totalOrders} orders`} bgColor="bg-gradient-to-br from-green-100 to-green-50" />
               <StatCard icon={ShoppingCart} title="Total Orders" value={totalOrders} subtitle={`${pendingOrders} pending`} bgColor="bg-gradient-to-br from-blue-100 to-blue-50" />
@@ -894,6 +966,7 @@ export default function DashboardPage() {
                     <option value="all">All Status</option>
                     <option value="pending">Pending</option>
                     <option value="paid">Paid</option>
+                    <option value="processing">Processing</option>
                     <option value="shipped">Shipped</option>
                     <option value="delivered">Delivered</option>
                     <option value="cancelled">Cancelled</option>
@@ -931,7 +1004,14 @@ export default function DashboardPage() {
                         <td className="py-4 px-6 font-semibold">₦{order.total.toLocaleString()}</td>
                         <td className="py-4 px-6 text-sm">{order.paymentMethod === "paystack" ? "💳 Paystack" : "💵 Cash"}</td>
                         <td className="py-4 px-6">
-                          <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getStatusBadge(order.status)}`}>{order.status}</span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span className={`px-3 py-1 rounded-full text-xs font-semibold ${getStatusBadge(order.status)}`}>{order.status}</span>
+                            {order.stockShortfall && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700">
+                                <AlertTriangle size={11} /> Stock Shortfall
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-4 px-6 text-gray-600">{order.date}</td>
                         <td className="py-4 px-6">
@@ -1261,6 +1341,8 @@ export default function DashboardPage() {
             </div>
           </div>
         )}
+        {/* Coupons Tab */}
+        {activeTab === "coupons" && <CouponsTab />}
       </div>
 
       {/* Order Details Modal */}
@@ -1274,6 +1356,15 @@ export default function DashboardPage() {
               </button>
             </div>
             <div className="p-6 space-y-6">
+              {selectedOrder.stockShortfall && (
+                <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg p-4 flex items-start gap-3">
+                  <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
+                  <div className="text-sm">
+                    <p className="font-bold">Stock Shortfall Warning</p>
+                    <p>Stock dropped below the ordered quantity while payment was processing. Please verify inventory before shipping.</p>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <div><p className="text-sm text-gray-600">Order ID</p><p className="font-semibold">{selectedOrder.id}</p></div>
                 <div><p className="text-sm text-gray-600">Date</p><p className="font-semibold">{selectedOrder.date}</p></div>
@@ -1304,15 +1395,21 @@ export default function DashboardPage() {
               </div>
               <div className="border-t pt-4 space-y-2">
                 <div className="flex justify-between"><span className="text-gray-600">Subtotal:</span><span>₦{selectedOrder.subtotal.toLocaleString()}</span></div>
+                {selectedOrder.discount ? (
+                  <div className="flex justify-between text-emerald-600 font-medium">
+                    <span>Discount{selectedOrder.couponCode ? ` (${selectedOrder.couponCode})` : ""}:</span>
+                    <span>-₦{selectedOrder.discount.toLocaleString()}</span>
+                  </div>
+                ) : null}
                 <div className="flex justify-between"><span className="text-gray-600">Delivery Fee:</span><span>₦{selectedOrder.deliveryFee.toLocaleString()}</span></div>
                 <div className="flex justify-between text-xl font-bold pt-2 border-t">
                   <span>Total:</span><span className="text-green-600">₦{selectedOrder.total.toLocaleString()}</span>
                 </div>
               </div>
               <div>
-                <h4 className="font-semibold mb-2">Update Status</h4>
+                <h4 className="font-semibold mb-2">Update Status (Emails Customer)</h4>
                 <div className="flex flex-wrap gap-2">
-                  {["pending", "paid", "shipped", "delivered", "cancelled"].map(status => (
+                  {["pending", "paid", "processing", "shipped", "delivered", "cancelled"].map(status => (
                     <button key={status} onClick={() => updateOrderStatus(selectedOrder.id, status)}
                       className={`px-4 py-2 rounded-lg font-medium capitalize ${selectedOrder.status === status ? "bg-blue-600 text-white" : "bg-gray-200 text-gray-700 hover:bg-gray-300"}`}>
                       {status}

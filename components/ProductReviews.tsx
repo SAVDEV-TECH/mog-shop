@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { db } from "@/lib/firebase";
-import { collection, addDoc, serverTimestamp, query, orderBy, onSnapshot, doc, updateDoc } from "firebase/firestore";
+import { collection, query, orderBy, onSnapshot } from "firebase/firestore";
 import { useAuth } from "@/context/AuthContext";
-import { Star, Send } from "lucide-react";
+import { Star, Send, BadgeCheck } from "lucide-react";
 import toast from "react-hot-toast";
 
 interface Review {
@@ -11,6 +11,7 @@ interface Review {
   userName: string;
   rating: number;
   comment: string;
+  verifiedPurchase?: boolean;
   createdAt: any;
 }
 
@@ -49,26 +50,28 @@ export default function ProductReviews({ productId }: { productId: string }) {
 
     setIsSubmitting(true);
     try {
-      await addDoc(collection(db, "products", productId, "reviews"), {
-        userId: user.uid,
-        userName: user.email?.split('@')[0] || "Anonymous",
-        rating: newRating,
-        comment: newComment,
-        createdAt: serverTimestamp(),
+      const idToken = await user.getIdToken();
+      const res = await fetch(`/api/products/${encodeURIComponent(productId)}/reviews`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          rating: newRating,
+          comment: newComment.trim(),
+        }),
       });
-      const totalCount = reviews.length + 1;
-      const sumRatings = reviews.reduce((acc, r) => acc + (Number(r.rating) || 5), 0) + newRating;
-      const avgRating = Number((sumRatings / totalCount).toFixed(2));
-      updateDoc(doc(db, "products", productId), {
-        rating: avgRating,
-        reviewCount: totalCount,
-      }).catch((err) => console.warn("Could not update product rating aggregate:", err));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to post feedback");
+      }
 
       setNewComment("");
       setNewRating(5);
       toast.success("Feedback posted successfully!");
     } catch (error) {
-      toast.error("Failed to post feedback");
+      toast.error(error instanceof Error ? error.message : "Failed to post feedback");
     } finally {
       setIsSubmitting(false);
     }
@@ -93,7 +96,7 @@ export default function ProductReviews({ productId }: { productId: string }) {
              <p className="text-gray-500 dark:text-gray-400 font-medium">No feedback yet. Be the first to share your thoughts!</p>
            </div>
         ) : (
-          reviews.map((review, idx) => (
+          reviews.map((review) => (
             <div key={review.id} className="bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 p-5 rounded-3xl shadow-sm flex gap-4 transition-all hover:shadow-md">
                <div className="w-12 h-12 bg-mog/10 text-mog rounded-full flex items-center justify-center font-black uppercase shrink-0 text-lg">
                   {review.userName.charAt(0)}
@@ -101,7 +104,14 @@ export default function ProductReviews({ productId }: { productId: string }) {
                <div className="flex-1 min-w-0">
                  <div className="flex justify-between items-start mb-2">
                    <div>
-                     <p className="font-bold text-gray-900 dark:text-white truncate">{review.userName}</p>
+                     <div className="flex items-center gap-2 flex-wrap">
+                       <p className="font-bold text-gray-900 dark:text-white truncate">{review.userName}</p>
+                       {review.verifiedPurchase && (
+                         <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800">
+                           <BadgeCheck size={12} /> Verified Purchase
+                         </span>
+                       )}
+                     </div>
                      <div className="flex text-yellow-400 gap-0.5 mt-1">
                        {[...Array(5)].map((_, i) => (
                           <Star key={i} size={14} fill={i < review.rating ? "currentColor" : "none"} />
